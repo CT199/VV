@@ -1,0 +1,722 @@
+<!DOCTYPE html>
+<html lang="zh-TW">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>工程排程系統 (V15 點擊排程+排序修復)</title>
+    <script src="https://cdn.tailwindcss.com"></script>
+    <script src='https://cdn.jsdelivr.net/npm/fullcalendar@6.1.10/index.global.min.js'></script>
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/Sortable/1.15.0/Sortable.min.js"></script>
+    
+    <style>
+        body { font-family: "Microsoft JhengHei", "Heiti TC", sans-serif; background-color: #f8fafc; }
+        
+        /* 拖曳容器 */
+        .draggable-item-container { 
+            position: relative;
+            user-select: none;
+            cursor: grab; 
+            transition: transform 0.1s;
+        }
+        .draggable-item-container:active { cursor: grabbing; }
+
+        /* FullCalendar 鏡像樣式 */
+        .fc-event-dragging { 
+            z-index: 9999 !important; 
+            opacity: 0.9 !important;
+            transform: scale(1.02) rotate(2deg);
+            box-shadow: 0 20px 25px -5px rgba(0, 0, 0, 0.3);
+            pointer-events: none !important; 
+        }
+
+        /* SortableJS */
+        .sortable-ghost { opacity: 0.4; background-color: #e2e8f0; border: 2px dashed #cbd5e1; }
+        .sortable-drag { cursor: grabbing; opacity: 0; }
+
+        .sort-handle {
+            cursor: move; color: #94a3b8; background-color: #f8fafc;
+            display: flex; align-items: center; justify-content: center;
+            border-right: 1px solid #e2e8f0;
+        }
+        .sort-handle:hover { background-color: #e2e8f0; color: #475569; }
+
+        .editing-mode { border: 2px solid #f59e0b; background-color: #fffbeb; }
+        .direct-add-mode { border: 2px solid #3b82f6; background-color: #eff6ff; } /* 點擊排程模式 */
+
+        .color-radio:checked + label { ring: 2px; ring-offset: 2px; ring-color: #64748b; transform: scale(1.1); }
+
+        /* 手機版行事曆優化：確保文字顯示 */
+        @media (max-width: 768px) {
+            .fc-event-title {
+                font-size: 0.7rem !important; /* 縮小字體 */
+                white-space: nowrap !important;
+                overflow: hidden !important;
+                text-overflow: ellipsis !important;
+                padding: 0 2px !important;
+                font-weight: bold;
+            }
+            .fc-event-main { padding: 1px !important; }
+            /* 讓格子的內容稍微緊湊一點 */
+            .fc-daygrid-day-frame { min-height: 50px !important; } 
+        }
+
+        @media print {
+            .no-print { display: none !important; }
+            .print-only-header { display: block !important; text-align: center; font-size: 24px; font-weight: bold; margin-bottom: 20px; }
+            #calendar-wrapper { width: 100% !important; height: auto !important; overflow: visible !important; }
+            body { background: white; }
+            -webkit-print-color-adjust: exact; print-color-adjust: exact;
+        }
+        .print-only-header { display: none; }
+    </style>
+</head>
+<body class="h-screen flex flex-col text-slate-800 overflow-hidden">
+
+    <header class="bg-slate-900 text-white p-3 shadow-lg flex justify-between items-center flex-shrink-0 z-20">
+        <div class="flex items-center gap-3">
+            <h1 class="text-xl font-bold tracking-wide">🚧 工程排程管理系統</h1>
+            <span class="text-xs bg-green-600 px-2 py-0.5 rounded text-white opacity-90">v15.0</span>
+        </div>
+        
+        <div class="text-right text-sm">
+            <div class="text-slate-400 text-xs flex items-center justify-end gap-2 mb-1">
+                <label for="countdown-target-date" class="mr-2">目標日:</label>
+                <input type="date" id="countdown-target-date" class="bg-slate-700 text-white text-xs px-2 py-1 rounded" onchange="updateCountdown()">
+                
+                <label class="flex items-center gap-1 cursor-pointer">
+                    <input type="checkbox" id="exclude-sun-toggle" checked onclick="updateCountdown()" class="form-checkbox h-3 w-3 text-blue-600 rounded">
+                    <span>排除週日</span>
+                </label>
+            </div>
+            <div class="font-bold text-yellow-400 text-lg">
+                剩餘 <span id="countdown-days" class="font-mono text-2xl">0</span> 個工作日
+            </div>
+        </div>
+    </header>
+
+    <div class="flex flex-1 overflow-hidden relative">
+        
+        <aside class="no-print w-[350px] bg-white border-r border-slate-300 flex flex-col shadow-[4px_0_15px_rgba(0,0,0,0.05)] z-10 transition-all duration-300">
+            <div id="form-container" class="p-4 bg-slate-50 border-b border-slate-200">
+                <div class="flex justify-between items-center mb-3">
+                    <h2 id="form-title" class="text-base font-bold text-slate-700 flex items-center gap-2">✏️ 新增案件資料</h2>
+                    <button id="cancel-edit-btn" onclick="resetForm()" class="hidden text-xs text-red-500 hover:bg-red-50 px-2 py-1 rounded transition">取消</button>
+                </div>
+
+                <input type="hidden" id="input-id"> 
+                <input type="hidden" id="input-target-date">
+
+                <div class="mb-3">
+                    <label class="block text-xs text-slate-500 mb-1 font-bold">案件名稱 (必填)</label>
+                    <input type="text" id="input-title" placeholder="例如：松竹路裝修工程" 
+                           class="w-full p-2.5 border border-slate-300 rounded-lg text-sm font-bold text-slate-800 focus:ring-2 focus:ring-blue-500 focus:border-blue-500 outline-none shadow-sm"
+                           onkeypress="if(event.key === 'Enter') saveTask()">
+                </div>
+
+                <div class="grid grid-cols-2 gap-2 mb-3">
+                    <div>
+                        <label class="block text-[10px] text-slate-500 mb-1">案件類型</label>
+                        <select id="input-category" class="w-full p-2 border border-slate-300 rounded text-sm bg-white focus:border-blue-500 outline-none">
+                            <option value="可安排">✅ 可安排</option>
+                            <option value="等待現場">⏳ 等待現場</option>
+                            <option value="事先拆除">🔨 事先拆除</option>
+                            <option value="維修件">🔧 維修件</option>
+                        </select>
+                    </div>
+                    <div class="flex gap-1">
+                        <div class="w-1/2">
+                            <label class="block text-[10px] text-slate-500 mb-1">天數</label>
+                            <input type="number" id="input-days" value="1" step="0.5" min="0.5" class="w-full p-2 border border-slate-300 rounded text-center text-sm focus:border-blue-500 outline-none">
+                        </div>
+                        <div class="w-1/2">
+                            <label class="block text-[10px] text-slate-500 mb-1">人數</label>
+                            <input type="number" id="input-workers" value="2" min="1" class="w-full p-2 border border-slate-300 rounded text-center text-sm focus:border-blue-500 outline-none">
+                        </div>
+                    </div>
+                </div>
+
+                <div class="mb-3 p-2 bg-white rounded border border-slate-200">
+                    <label class="flex items-center gap-2 cursor-pointer text-sm text-slate-700 font-bold">
+                        <input type="checkbox" id="input-skip-sunday" class="form-checkbox h-4 w-4 text-orange-500 rounded border-gray-300">
+                        排程天數 **自動跳過週日**
+                    </label>
+                    <p class="text-[10px] text-slate-400 mt-1 pl-6">（勾選後，若遇週日，將自動留白不填色）</p>
+                </div>
+
+                <div class="mb-3">
+                    <div class="flex justify-between items-center bg-white p-2 rounded border border-slate-200">
+                        <input type="radio" name="color" id="c-blue" value="#3b82f6" class="color-radio hidden" checked>
+                        <label for="c-blue" class="w-5 h-5 rounded-full bg-blue-500 cursor-pointer" title="藍色"></label>
+                        <input type="radio" name="color" id="c-green" value="#10b981" class="color-radio hidden">
+                        <label for="c-green" class="w-5 h-5 rounded-full bg-emerald-500 cursor-pointer" title="綠色"></label>
+                        <input type="radio" name="color" id="c-red" value="#ef4444" class="color-radio hidden">
+                        <label for="c-red" class="w-5 h-5 rounded-full bg-red-500 cursor-pointer" title="紅色"></label>
+                        <input type="radio" name="color" id="c-orange" value="#f97316" class="color-radio hidden">
+                        <label for="c-orange" class="w-5 h-5 rounded-full bg-orange-500 cursor-pointer" title="橘色"></label>
+                        <input type="radio" name="color" id="c-purple" value="#a855f7" class="color-radio hidden">
+                        <label for="c-purple" class="w-5 h-5 rounded-full bg-purple-500 cursor-pointer" title="紫色"></label>
+                        <input type="radio" name="color" id="c-dark" value="#475569" class="color-radio hidden">
+                        <label for="c-dark" class="w-5 h-5 rounded-full bg-slate-600 cursor-pointer" title="灰色"></label>
+                    </div>
+                </div>
+
+                <div class="mb-3">
+                    <textarea id="input-note" placeholder="備註事項 (選填)..." class="w-full p-2 border border-slate-300 rounded text-sm h-12 resize-none focus:border-blue-500 outline-none"></textarea>
+                </div>
+
+                <button id="submit-btn" onclick="saveTask()" class="w-full bg-slate-800 hover:bg-slate-700 active:bg-slate-900 text-white py-2.5 rounded-lg text-sm font-bold transition shadow-md flex justify-center items-center gap-2">
+                    <span>➕ 加入清單</span>
+                </button>
+            </div>
+
+            <div class="flex-1 flex flex-col overflow-hidden bg-white">
+                <div class="p-3 border-b bg-slate-50 flex justify-between items-center">
+                    <h3 class="text-sm font-bold text-slate-600">📋 待排程 (點把手自由排序)</h3>
+                    <select id="filter-category" onchange="renderList()" class="text-xs border border-slate-300 rounded px-2 py-1 bg-white text-slate-600">
+                        <option value="all">全部顯示</option>
+                        <option value="可安排">✅ 可安排</option>
+                        <option value="等待現場">⏳ 等待現場</option>
+                        <option value="事先拆除">🔨 事先拆除</option>
+                        <option value="維修件">🔧 維修件</option>
+                    </select>
+                </div>
+                <div id="external-events" class="flex-1 overflow-y-auto p-3 space-y-3 bg-slate-100"></div>
+            </div>
+            
+            <div class="p-2 border-t bg-slate-50 text-center">
+                <button onclick="clearAllData()" class="text-xs text-gray-400 hover:text-red-600 transition underline">⚠️ 清除所有資料重新開始</button>
+            </div>
+        </aside>
+
+        <main class="flex-1 flex flex-col h-full overflow-hidden bg-white relative">
+            <div class="print-only-header">工程排程總表</div>
+            <div class="flex-1 p-4 overflow-auto">
+                <div id='calendar' class="h-full min-h-[600px]"></div>
+            </div>
+        </main>
+    </div>
+
+    <script>
+        const STORAGE_KEY = 'schedule_data_v15';
+        const DEFAULT_TARGET_DATE_STR = '2026-02-17';
+        let jobs = []; 
+        let calendar; 
+        let sortable; 
+
+        document.addEventListener('DOMContentLoaded', function() {
+            loadData();
+            const storedTargetDate = localStorage.getItem('countdown_target_date') || DEFAULT_TARGET_DATE_STR;
+            document.getElementById('countdown-target-date').value = storedTargetDate;
+            updateCountdown();
+            renderList();
+            initDraggable(); 
+            initSortable();  
+            initCalendar();
+        });
+        
+        // ==========================================
+        // 清單排序功能 (V15 修復：嚴格依照 DOM 更新陣列)
+        // ==========================================
+        function initSortable() {
+            const containerEl = document.getElementById('external-events');
+            sortable = new Sortable(containerEl, {
+                animation: 150,
+                handle: '.sort-handle', 
+                ghostClass: 'sortable-ghost',
+                dragClass: 'sortable-drag',
+                onEnd: function (evt) { updateJobsOrderFromDOM(); }
+            });
+        }
+
+        function updateJobsOrderFromDOM() {
+            const listContainer = document.getElementById('external-events');
+            const items = Array.from(listContainer.querySelectorAll('.draggable-item-container'));
+            
+            // 如果清單是空的，不需要重排
+            if (items.length === 0) return;
+
+            // 1. 獲取目前 DOM 上的 ID 順序
+            const domIds = items.map(item => item.dataset.id);
+            
+            // 2. 分離出「已排程」和「未排程」的案件
+            const pendingJobs = jobs.filter(j => j.status === 'pending');
+            const scheduledJobs = jobs.filter(j => j.status === 'scheduled');
+
+            // 3. 根據 DOM 的 ID 順序，重新排列 pendingJobs
+            // 注意：這裡只會重排「目前顯示在清單上」的項目。
+            // 如果有 filter 隱藏的項目，我們需要保留它們的位置或將其放到後面。
+            // 簡單起見，我們將 DOM 中的項目優先排序。
+            
+            const reorderedPending = [];
+            const remainingPending = [...pendingJobs]; // 複製一份，用來檢查哪些沒在 DOM 上 (可能被 Filter 藏起來)
+
+            domIds.forEach(id => {
+                const index = remainingPending.findIndex(j => j.id === id);
+                if (index !== -1) {
+                    reorderedPending.push(remainingPending[index]);
+                    remainingPending.splice(index, 1); // 移除已處理的
+                }
+            });
+
+            // 4. 組合新的 jobs 陣列：已排程 + DOM排序後的未排程 + (可能因Filter隱藏的未排程)
+            jobs = [...scheduledJobs, ...reorderedPending, ...remainingPending];
+            
+            saveData();
+        }
+
+        function initDraggable() {
+            const containerEl = document.getElementById('external-events');
+            new FullCalendar.Draggable(containerEl, {
+                itemSelector: '.draggable-item-container',
+                ignoreSelector: '.sort-handle', 
+                eventData: function(eventEl) {
+                    const id = eventEl.dataset.id;
+                    const job = jobs.find(j => j.id === id);
+                    if (!job) return null; 
+                    return {
+                        id: job.id,
+                        title: job.title,
+                        create: true, 
+                        allDay: true,
+                        backgroundColor: job.color,
+                        borderColor: job.color,
+                        textColor: '#ffffff',
+                        duration: { days: parseFloat(job.days) || 1 }, 
+                        extendedProps: {
+                            workers: job.workers,
+                            note: job.note,
+                            category: job.category,
+                            days: job.days,
+                            skipSunday: job.skipSunday,
+                            jobId: job.id
+                        }
+                    };
+                }
+            });
+        }
+
+        function loadData() {
+            const json = localStorage.getItem(STORAGE_KEY);
+            if (json) {
+                jobs = JSON.parse(json);
+                // 這裡不再強制排序，完全遵照 localStorage 存的順序 (用戶自訂的順序)
+            } else { jobs = []; }
+        }
+
+        function saveData() { localStorage.setItem(STORAGE_KEY, JSON.stringify(jobs)); }
+        
+        function saveTask() {
+            const idInput = document.getElementById('input-id');
+            const targetDateInput = document.getElementById('input-target-date'); // V15: 獲取目標日期
+            const titleInput = document.getElementById('input-title');
+            
+            const title = titleInput.value.trim();
+            const category = document.getElementById('input-category').value;
+            const days = document.getElementById('input-days').value;
+            const workers = document.getElementById('input-workers').value;
+            const note = document.getElementById('input-note').value;
+            const color = document.querySelector('input[name="color"]:checked').value;
+            const skipSunday = document.getElementById('input-skip-sunday').checked;
+
+            if (!title) { alert("⚠️ 請務必輸入「案件名稱」！"); titleInput.focus(); return; }
+
+            if (idInput.value) {
+                // --- 編輯模式 ---
+                const index = jobs.findIndex(j => j.id === idInput.value);
+                if (index !== -1) {
+                    jobs[index].title = title;
+                    jobs[index].category = category;
+                    jobs[index].days = days;
+                    jobs[index].workers = workers;
+                    jobs[index].note = note;
+                    jobs[index].color = color;
+                    jobs[index].skipSunday = skipSunday; 
+                    
+                    if (jobs[index].status === 'scheduled') {
+                        refreshCalendarEvents();
+                    }
+                }
+                resetForm();
+            } else {
+                // --- 新增模式 ---
+                const newJob = {
+                    id: 'job_' + Date.now(),
+                    title: title,
+                    category: category,
+                    days: days,
+                    workers: workers,
+                    note: note,
+                    color: color,
+                    status: 'pending', // 預設 pending
+                    skipSunday: skipSunday, 
+                    start: null,
+                    end: null
+                };
+
+                // ★ V15 重點：如果是「點擊排程模式」，直接設定時間
+                if (targetDateInput.value) {
+                    newJob.status = 'scheduled';
+                    newJob.start = targetDateInput.value;
+                    const duration = parseFloat(days);
+                    newJob.end = calculateEndDate(newJob.start, duration, skipSunday);
+                }
+
+                jobs.unshift(newJob); 
+                
+                // 如果是直接排程，要重新整理行事曆
+                if (targetDateInput.value) {
+                    refreshCalendarEvents();
+                }
+            }
+            
+            saveData();
+            renderList();
+            
+            // 清空並重置 (如果不是編輯模式)
+            if (!idInput.value) { 
+                titleInput.value = ''; 
+                // 如果是連續新增，保留日期，方便使用者連續排在同一天
+                // titleInput.focus(); 
+                
+                // 如果您希望新增完就關閉排程模式，請把下面這行註解打開：
+                resetForm(); 
+            }
+        }
+        
+        function deleteTask(id) {
+            if (confirm("確定要永久刪除這個案件嗎？")) {
+                jobs = jobs.filter(j => j.id !== id);
+                saveData();
+                renderList();
+                refreshCalendarEvents(); 
+                if(document.getElementById('input-id').value === id) resetForm();
+            }
+        }
+
+        function clearAllData() {
+            if(confirm("⚠️ 警告：這會清空所有資料。確定嗎？")) {
+                localStorage.removeItem(STORAGE_KEY);
+                localStorage.removeItem('countdown_target_date'); 
+                location.reload();
+            }
+        }
+
+        function loadIntoForm(id) {
+            const job = jobs.find(j => j.id === id);
+            if (!job) return;
+            
+            // 編輯時，如果是點擊排程模式，先取消該模式
+            resetForm(); 
+
+            document.getElementById('input-id').value = job.id;
+            document.getElementById('input-title').value = job.title;
+            document.getElementById('input-category').value = job.category;
+            document.getElementById('input-days').value = job.days;
+            document.getElementById('input-workers').value = job.workers;
+            document.getElementById('input-note').value = job.note || '';
+            document.getElementById('input-skip-sunday').checked = job.skipSunday || false; 
+            const colorRadio = document.querySelector(`input[name="color"][value="${job.color}"]`);
+            if(colorRadio) colorRadio.checked = true;
+            
+            document.getElementById('form-container').classList.add('editing-mode');
+            document.getElementById('form-title').innerHTML = `<span class="text-orange-600">✏️ 編輯中...</span>`;
+            document.getElementById('submit-btn').innerHTML = `<span>💾 確認修改</span>`;
+            document.getElementById('submit-btn').className = "w-full bg-orange-500 hover:bg-orange-600 text-white py-2.5 rounded-lg text-sm font-bold transition shadow-md";
+            document.getElementById('cancel-edit-btn').classList.remove('hidden');
+            document.getElementById('input-title').focus();
+        }
+
+        function resetForm() {
+            document.getElementById('input-id').value = '';
+            document.getElementById('input-target-date').value = ''; // 清除目標日期
+            document.getElementById('input-title').value = '';
+            document.getElementById('input-note').value = '';
+            document.getElementById('input-skip-sunday').checked = false; 
+            
+            // 移除樣式
+            const formContainer = document.getElementById('form-container');
+            formContainer.classList.remove('editing-mode');
+            formContainer.classList.remove('direct-add-mode');
+            
+            document.getElementById('form-title').innerHTML = `✏️ 新增案件資料`;
+            document.getElementById('submit-btn').innerHTML = `<span>➕ 加入清單</span>`;
+            document.getElementById('submit-btn').className = "w-full bg-slate-800 hover:bg-slate-700 text-white py-2.5 rounded-lg text-sm font-bold transition shadow-md";
+            document.getElementById('cancel-edit-btn').classList.add('hidden');
+        }
+
+        // 啟動「點擊排程」模式
+        function activateDirectAddMode(dateStr) {
+            resetForm(); // 先清空
+            
+            document.getElementById('input-target-date').value = dateStr;
+            const formContainer = document.getElementById('form-container');
+            formContainer.classList.add('direct-add-mode');
+            
+            document.getElementById('form-title').innerHTML = `<span class="text-blue-600">📅 新增至 ${dateStr}</span>`;
+            document.getElementById('submit-btn').innerHTML = `<span>💾 立即排程</span>`;
+            document.getElementById('submit-btn').className = "w-full bg-blue-600 hover:bg-blue-700 text-white py-2.5 rounded-lg text-sm font-bold transition shadow-md";
+            document.getElementById('cancel-edit-btn').classList.remove('hidden');
+            document.getElementById('input-title').focus();
+        }
+
+        function renderList() {
+            const container = document.getElementById('external-events');
+            const filterVal = document.getElementById('filter-category').value;
+            container.innerHTML = ''; 
+            
+            // 這裡直接依照 jobs 陣列的順序渲染，這樣排序功能才會生效
+            const filteredJobs = jobs.filter(j => {
+                const isPending = j.status === 'pending';
+                const isMatchFilter = filterVal === 'all' || j.category === filterVal;
+                return isPending && isMatchFilter;
+            });
+
+            if (filteredJobs.length === 0) {
+                container.innerHTML = `<div class="text-center mt-8 text-gray-400 text-xs"><p>沒有待排程案件</p><p class="mt-1">請在上方新增 👆</p></div>`;
+            } else {
+                filteredJobs.forEach(job => {
+                    const el = document.createElement('div');
+                    el.className = 'draggable-item-container bg-white rounded-lg shadow-sm border border-slate-200 mb-3 group flex overflow-hidden';
+                    el.style.borderLeftColor = job.color;
+                    el.style.borderLeftWidth = '6px';
+                    el.dataset.id = job.id; 
+                    let badgeColor = 'bg-gray-100 text-gray-600';
+                    if(job.category === '可安排') badgeColor = 'bg-blue-50 text-blue-600 border border-blue-100';
+                    else if(job.category === '等待現場') badgeColor = 'bg-yellow-50 text-yellow-600 border border-yellow-100';
+                    else if(job.category === '事先拆除') badgeColor = 'bg-red-50 text-red-600 border border-red-100';
+                    const skipSunIcon = job.skipSunday ? `<span class="text-[10px] px-1 py-0.5 rounded bg-orange-100 text-orange-600" title="排程跳過週日">跳週日</span>` : '';
+
+                    el.innerHTML = `
+                        <div class="sort-handle w-6 flex items-center justify-center hover:bg-slate-200 transition" title="按住可排序">⋮</div>
+                        <div class="p-3 w-full" onclick="loadIntoForm('${job.id}')" title="按住可拖曳到行事曆 / 點擊編輯">
+                            <div class="flex justify-between items-start">
+                                <div class="w-full pr-5">
+                                    <div class="flex items-center gap-2 mb-1">
+                                        <span class="text-[10px] px-1.5 py-0.5 rounded ${badgeColor}">${job.category}</span>
+                                        ${skipSunIcon}
+                                    </div>
+                                    <div class="font-bold text-slate-800 text-sm leading-tight mb-1">${job.title}</div>
+                                    <div class="text-xs text-slate-500 flex gap-3">
+                                        <span class="flex items-center">⏳ ${job.days}天</span>
+                                        <span class="flex items-center">👷 ${job.workers}人</span>
+                                    </div>
+                                    ${job.note ? `<div class="text-[10px] text-gray-400 mt-1 border-t pt-1 truncate">📝 ${job.note}</div>` : ''}
+                                </div>
+                                <button onclick="event.stopPropagation(); deleteTask('${job.id}')" class="absolute top-2 right-2 text-gray-300 hover:text-red-500 p-1 rounded hover:bg-red-50 transition z-10">✕</button>
+                            </div>
+                        </div>`;
+                    container.appendChild(el);
+                });
+            }
+        }
+
+        function updateCountdown() {
+            const targetDateStr = document.getElementById('countdown-target-date').value;
+            const excludeSunday = document.getElementById('exclude-sun-toggle').checked;
+            if (!targetDateStr) { document.getElementById('countdown-days').innerText = "?"; localStorage.removeItem('countdown_target_date'); return; }
+            localStorage.setItem('countdown_target_date', targetDateStr);
+            const targetDate = new Date(targetDateStr + 'T00:00:00');
+            const today = new Date(); today.setHours(0, 0, 0, 0);
+            let workDays = 0; let tempDate = new Date(today); tempDate.setDate(tempDate.getDate() + 1); 
+            if (today >= targetDate) { document.getElementById('countdown-days').innerText = "0"; return; }
+            while (tempDate.getTime() < targetDate.getTime()) {
+                const dayOfWeek = tempDate.getDay(); 
+                if (dayOfWeek !== 0 || !excludeSunday) { workDays++; }
+                tempDate.setDate(tempDate.getDate() + 1);
+            }
+            document.getElementById('countdown-days').innerText = workDays;
+        }
+
+        function generateEventSegments(job) {
+            if (!job.start) return [];
+            
+            const events = [];
+            const duration = parseFloat(job.days) || 1;
+            let startDate = new Date(job.start);
+            
+            if (!job.skipSunday) {
+                let endDate = new Date(startDate);
+                endDate.setDate(endDate.getDate() + duration);
+                events.push(createEventObject(job, startDate, endDate));
+                return events;
+            }
+
+            let cursorDate = new Date(job.start);
+            let workDaysCount = 0;
+            let segmentStart = new Date(cursorDate);
+            
+            while (workDaysCount < duration) {
+                if (cursorDate.getDay() === 0) {
+                    if (segmentStart < cursorDate) {
+                        events.push(createEventObject(job, segmentStart, cursorDate));
+                    }
+                    cursorDate.setDate(cursorDate.getDate() + 1);
+                    segmentStart = new Date(cursorDate);
+                } else {
+                    cursorDate.setDate(cursorDate.getDate() + 1);
+                    workDaysCount++;
+                }
+            }
+            
+            if (segmentStart < cursorDate) {
+                events.push(createEventObject(job, segmentStart, cursorDate));
+            }
+            
+            return events;
+        }
+
+        function createEventObject(job, start, end) {
+            return {
+                id: job.id, 
+                groupId: job.id, 
+                title: job.title,
+                start: start.toISOString().split('T')[0],
+                end: end.toISOString().split('T')[0],
+                allDay: true,
+                backgroundColor: job.color,
+                borderColor: job.color,
+                textColor: '#ffffff',
+                extendedProps: {
+                    workers: job.workers,
+                    note: job.note,
+                    category: job.category,
+                    days: job.days,
+                    skipSunday: job.skipSunday,
+                    jobId: job.id
+                }
+            };
+        }
+
+        function refreshCalendarEvents() {
+            if (!calendar) return;
+            calendar.removeAllEvents();
+            
+            const allEvents = [];
+            jobs.forEach(job => {
+                if (job.status === 'scheduled') {
+                    const segments = generateEventSegments(job);
+                    allEvents.push(...segments);
+                }
+            });
+            
+            calendar.addEventSource(allEvents);
+        }
+
+        // 計算結束日期（用於資料存檔）
+        function calculateEndDate(startDateStr, durationDays, skipSunday) {
+            let currentDate = new Date(startDateStr + 'T00:00:00');
+            let daysAdded = 0;
+            
+            while (daysAdded < durationDays) {
+                if (skipSunday && currentDate.getDay() === 0) {
+                    currentDate.setDate(currentDate.getDate() + 1);
+                    continue;
+                }
+                currentDate.setDate(currentDate.getDate() + 1);
+                daysAdded++;
+            }
+            
+            return currentDate.toISOString().split('T')[0];
+        }
+
+        function initCalendar() {
+            const calendarEl = document.getElementById('calendar');
+            
+            calendar = new FullCalendar.Calendar(calendarEl, {
+                headerToolbar: {
+                    left: 'prev,next today',
+                    center: 'title',
+                    right: 'dayGridMonth,timeGridWeek'
+                },
+                initialView: 'dayGridMonth',
+                locale: 'zh-tw',
+                editable: true,
+                droppable: true,
+                forceEventDuration: true,
+                dayMaxEvents: false, // ★ V15 手機優化：不要隱藏事件，讓格子變高
+                
+                // ★ V15 點擊空白處排程
+                dateClick: function(info) {
+                    // 呼叫表單切換到「新增至...」模式
+                    activateDirectAddMode(info.dateStr);
+                },
+
+                // ★ 拖曳放入事件
+                eventReceive: function(info) {
+                    const id = info.event.id;
+                    const index = jobs.findIndex(j => j.id === id);
+                    
+                    if (index !== -1) {
+                        jobs[index].status = 'scheduled';
+                        jobs[index].start = info.event.startStr;
+                        
+                        info.event.remove(); 
+                        
+                        saveData();
+                        renderList(); 
+                        refreshCalendarEvents();
+                    } else {
+                        info.event.remove();
+                    }
+                },
+                
+                // ★ 拖曳移動事件
+                eventDrop: function(info) {
+                    const jobId = info.event.extendedProps.jobId;
+                    const index = jobs.findIndex(j => j.id === jobId);
+                    
+                    if (index !== -1) {
+                        const deltaDays = info.delta.days;
+                        let newStart = new Date(jobs[index].start);
+                        newStart.setDate(newStart.getDate() + deltaDays);
+                        jobs[index].start = newStart.toISOString().split('T')[0];
+                        
+                        saveData();
+                        refreshCalendarEvents(); 
+                    }
+                },
+                
+                // ★ 拖回清單
+                eventDragStop: function(info) {
+                    const trashEl = document.getElementById('external-events');
+                    const x = info.jsEvent.clientX;
+                    const y = info.jsEvent.clientY;
+                    const rect = trashEl.getBoundingClientRect();
+                    
+                    if (x >= rect.left && x <= rect.right && y >= rect.top && y <= rect.bottom) {
+                        const jobId = info.event.extendedProps.jobId;
+                        const index = jobs.findIndex(j => j.id === jobId);
+                        
+                        if (index !== -1) {
+                            jobs[index].status = 'pending';
+                            jobs[index].start = null;
+                            jobs[index].end = null;
+                            
+                            saveData();
+                            renderList();
+                            refreshCalendarEvents();
+                        }
+                    }
+                },
+                
+                eventContent: function(arg) {
+                    let workerBadge = `<span class="bg-white/20 px-1 rounded text-xs ml-1">👤${arg.event.extendedProps.workers}</span>`;
+                    return {
+                        html: `<div class="p-0.5 overflow-hidden text-xs font-bold w-full flex items-center justify-between h-full">
+                                 <span class="truncate fc-event-title">${arg.event.title}</span>
+                                 ${workerBadge}
+                               </div>`
+                    };
+                },
+                
+                eventClick: function(info) {
+                    loadIntoForm(info.event.extendedProps.jobId);
+                }
+            });
+
+            calendar.render();
+            refreshCalendarEvents(); 
+        }
+    </script>
+</body>
+</html>
